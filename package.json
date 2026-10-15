@@ -1,7 +1,7 @@
 {
   "name": "@inovan.do/obsidian-rag-tools",
-  "version": "1.3.1",
-  "description": "CLI tools and MCP Server to validate, optimize, index vectors, import repos, and serve RAG-focused Obsidian vaults.",
+  "version": "2.0.2",
+  "description": "CLI tools and MCP server to validate, index, and serve RAG-focused Obsidian vaults, with optional Google Drive sync.",
   "main": "validate_vault.js",
   "preferGlobal": true,
   "bin": {
@@ -14,11 +14,16 @@
     "obsidian-rag-setup": "./bin/setup.js",
     "obsidian-rag-index": "./bin/index.js",
     "obsidian-rag-import": "./bin/import.js",
-    "obsidian-rag-query": "./bin/query.js"
+    "obsidian-rag-query": "./bin/query.js",
+    "obsidian-rag-drive": "./bin/drive.js"
   },
   "files": [
     "lib",
     "bin",
+    "docs/agent-usage-v2.md",
+    "docs/GOOGLE_DRIVE_RCLONE_GUIDE.md",
+    "test_drive.js",
+    "test_mcp_v2.js",
     "templates",
     "mcp-server.js",
     "mcp-server-host.js",
@@ -26,11 +31,12 @@
     "fix_token_density.js",
     "fix_yaml_duplicates.js",
     "fix_yaml_orphan_fields.js",
-    "README.md",
-    "PROJECT.md"
+    "README.md"
   ],
   "scripts": {
     "validate": "node validate_vault.js",
+    "test:mcp-v2": "node test_mcp_v2.js",
+    "test:drive": "node test_drive.js",
     "index": "node bin/index.js",
     "import": "node bin/import.js",
     "query": "node bin/query.js",

@@ -12,12 +12,119 @@ const { handleManageAgentProfile } = require('./lib/tools/agents');
 const { handleManageGuidelines } = require('./lib/tools/guidelines');
 const { handleManageSessionMemory } = require('./lib/tools/memory');
 const { handleGetMcpMetrics } = require('./lib/tools/metrics');
+const { handleGetProjectStatus } = require('./lib/tools/status');
+const session = require('./lib/session');
+const { randomUUID } = require('crypto');
 const { recordError } = require('./lib/metrics');
 const yaml = require('js-yaml');
 const { tools } = require('./lib/schemas');
 const PKG_VERSION = require('./package.json').version;
+const responsePages = new Map();
+const TELEMETRY_ENABLED = process.env.OBSIDIAN_MCP_TELEMETRY === '1';
+const processSessionId = randomUUID();
+
+function appendTelemetry(event) {
+  if (!TELEMETRY_ENABLED) return;
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const root = require('./lib/paths').WORKSPACE_ROOT;
+    const dir = path.join(root, '.obsidian', 'mcp-telemetry');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, `${new Date().toISOString().slice(0, 10)}.jsonl`), `${JSON.stringify(event)}\n`);
+  } catch (error) {
+    console.error(`MCP telemetry disabled for this event: ${error.message}`);
+  }
+}
+
+function pruneResponsePages() {
+  const now = Date.now();
+  for (const [key, value] of responsePages) if (value.expiresAt <= now) responsePages.delete(key);
+}
+
+function buildBoundedResponse(id, toolName, textContent, isError = false, requestedLimit, pageContext = {}) {
+  pruneResponsePages();
+  const limit = session.maxResponseChars(requestedLimit);
+  const source = pageContext.source || String(textContent || '');
+  const offset = pageContext.offset || 0;
+  const total = pageContext.total || source.length;
+  const points = Array.from(source.slice(offset));
+  const nextCursor = randomUUID();
+  let low = 0;
+  let high = points.length;
+  let result;
+  let sentText = '';
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2);
+    const data = points.slice(0, count).join('');
+    const hasMore = count < points.length;
+    const state = session.summary();
+    const envelope = {
+      version: 2,
+      tool: pageContext.displayTool || toolName,
+      sessionId: state.sessionId,
+      budget: { limitChars: limit, callsRemaining: state.remainingCalls, outputCharsRemaining: state.remainingOutputChars },
+      page: { start: count ? offset + 1 : offset, shown: data.length, total, hasMore },
+      omitted: hasMore ? { reason: 'output_limit', characters: Math.max(0, total - offset - data.length), canContinue: true } : null,
+      ...(hasMore ? { nextCursor } : {}),
+      estimatedOutputTokens: 0,
+      data
+    };
+    let candidate;
+    let serializedLength;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      candidate = { content: [{ type: 'text', text: JSON.stringify(envelope) }], isError };
+      serializedLength = JSON.stringify({ jsonrpc: '2.0', id, result: candidate }).length;
+      const estimate = Math.ceil(serializedLength / 4);
+      if (estimate === envelope.estimatedOutputTokens) break;
+      envelope.estimatedOutputTokens = estimate;
+    }
+    candidate = { content: [{ type: 'text', text: JSON.stringify(envelope) }], isError };
+    serializedLength = JSON.stringify({ jsonrpc: '2.0', id, result: candidate }).length;
+    if (serializedLength <= limit) {
+      result = candidate;
+      sentText = data;
+      low = count + 1;
+    } else {
+      high = count - 1;
+    }
+  }
+  if (!result) {
+    result = { content: [{ type: 'text', text: JSON.stringify({ version: 2, tool: toolName, error: 'Output budget must be at least 512 characters.' }) }], isError: true };
+  } else {
+    const resultText = result.content[0].text;
+    const payload = JSON.parse(resultText);
+    if (payload.page.hasMore) responsePages.set(nextCursor, {
+      text: source,
+      offset: offset + sentText.length,
+      total,
+      tool: pageContext.displayTool || toolName,
+      expiresAt: Date.now() + 15 * 60 * 1000
+    });
+  }
+  const responseChars = JSON.stringify({ jsonrpc: '2.0', id, result }).length;
+  session.recordOutput(responseChars);
+  appendTelemetry({
+    timestamp: new Date().toISOString(),
+    processSessionId,
+    sessionId: session.summary().sessionId,
+    tool: toolName,
+    responseChars,
+    estimatedOutputTokens: Math.ceil(responseChars / 4),
+    error: isError
+  });
+  return result;
+}
+
+function continueResponse(args = {}) {
+  pruneResponsePages();
+  const page = typeof args.cursor === 'string' ? responsePages.get(args.cursor) : null;
+  if (!page) return { success: false, error: 'Cursor expired or unknown.' };
+  return { success: true, text: page.text, offset: page.offset, total: page.total, tool: page.tool };
+}
 
 function formatToolResult(name, result) {
+  name = name.replace(/^obsidian_/, '');
   let textContent = '';
   let isError = false;
 
@@ -30,7 +137,9 @@ function formatToolResult(name, result) {
 
   if (result.success === false && name !== 'validate_vault') {
     isError = true;
-    if (result.error) {
+    if (result.code || result.candidates || result.availableHeadings || result.confirmationRequired) {
+      textContent = JSON.stringify(result);
+    } else if (result.error) {
       textContent = `Erro: ${result.error}`;
     } else if (result.errors && Array.isArray(result.errors)) {
       textContent = `Erros de validação:\n${result.errors.map(e => `- ${e}`).join('\n')}`;
@@ -54,7 +163,7 @@ function formatToolResult(name, result) {
         textContent = `${result.indexWarning}\n\n${textContent}`;
       }
     } else if (name === 'read_note') {
-      const fmYaml = (result.frontmatter && Object.keys(result.frontmatter).length > 0)
+      const fmYaml = result.includeMetadata && result.frontmatter && Object.keys(result.frontmatter).length > 0
         ? `---\n${yaml.dump(result.frontmatter)}---\n`
         : '';
       const filterMsg = result.filterApplied !== 'full' ? ` [Filtro Aplicado: ${result.filterApplied}]` : '';
@@ -152,6 +261,14 @@ function formatToolResult(name, result) {
       if (result.stderr) textContent += `**Erros (stderr):**\n\`\`\`\n${result.stderr.trim()}\n\`\`\`\n`;
     } else if (name === 'get_mcp_metrics') {
       textContent = result.report || JSON.stringify(result, null, 2);
+    } else if (name === 'get_project_status') {
+      textContent = result.success
+        ? `Status do projeto ${result.project}\nFonte canônica: ${result.provenance.source}\nIndicada por: ${result.provenance.canonicalBy}\nAtualizada em: ${result.provenance.lastUpdated || 'data ausente'}\nRevisão humana: ${result.provenance.verifiedByReviewer ? 'confirmada' : 'não confirmada'}\n\n${result.status}\n\nLimite: ${result.limitation}`
+        : JSON.stringify(result);
+    } else if (name === 'session_control') {
+      textContent = JSON.stringify(result);
+    } else if (name === 'continue_response') {
+      textContent = result.success ? result.text.slice(result.offset) : JSON.stringify(result);
     } else {
       textContent = JSON.stringify(result, null, 2);
     }
@@ -163,14 +280,14 @@ function formatToolResult(name, result) {
   };
 }
 
-async function handleMessage(message) {
+async function handleMessage(message, responseWriter = sendResponse, errorWriter = sendError) {
   if (message.jsonrpc !== '2.0') {
-    sendError(message.id || null, -32600, "Invalid Request: missing jsonrpc 2.0");
+    errorWriter(message.id || null, -32600, "Invalid Request: missing jsonrpc 2.0");
     return;
   }
 
   if (message.method === 'initialize') {
-    sendResponse(message.id, {
+    responseWriter(message.id, {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
       serverInfo: { name: "obsidian-rag-mcp-server", version: PKG_VERSION }
@@ -181,61 +298,84 @@ async function handleMessage(message) {
   if (message.method === 'notifications/initialized') return;
 
   if (message.method === 'tools/list') {
-    sendResponse(message.id, { tools });
+    responseWriter(message.id, { tools });
     return;
   }
 
   if (message.method === 'tools/call') {
     const { name, arguments: args } = message.params || {};
     let result;
+    const logicalName = String(name || '').replace(/^obsidian_/, '');
+    const toolAvailable = tools.some(tool => tool.name === name);
+    if (!name || !name.startsWith('obsidian_') || !toolAvailable) {
+      errorWriter(message.id, -32602, 'Unknown tool for this MCP profile. Select a tool from tools/list.');
+      return;
+    }
+
+    const policy = session.beginCall(logicalName, args || {});
+    if (!policy.allowed) {
+      const blocked = formatToolResult(name, { success: false, error: policy.reason });
+      responseWriter(message.id, buildBoundedResponse(message.id, name, blocked.content[0].text, true, args?.maxOutputChars));
+      return;
+    }
 
     try {
-      if (name === 'query_knowledge_base') {
-        result = await handleQueryKnowledgeBase(args || {});
-      } else if (name === 'read_note') {
+      if (logicalName === 'session_control') {
+        result = session.handleSessionControl(args || {});
+      } else if (logicalName === 'get_project_status') {
+        result = handleGetProjectStatus(args || {});
+      } else if (logicalName === 'continue_response') {
+        result = continueResponse(args || {});
+      } else if (logicalName === 'query_knowledge_base') {
+        result = await handleQueryKnowledgeBase({ ...(args || {}), syncIndex: session.summary().mode === 'execute' });
+      } else if (logicalName === 'read_note') {
         result = handleReadNote(args || {});
-      } else if (name === 'write_note') {
+      } else if (logicalName === 'write_note') {
         result = await handleWriteNote(args || {});
-      } else if (name === 'move_note') {
+      } else if (logicalName === 'move_note') {
         result = await handleMoveNote(args || {});
-      } else if (name === 'delete_note') {
+      } else if (logicalName === 'delete_note') {
         result = await handleDeleteNote(args || {});
-      } else if (name === 'manage_guidelines') {
+      } else if (logicalName === 'manage_guidelines') {
         result = handleManageGuidelines(args || {});
-      } else if (name === 'get_pending_reviews') {
+      } else if (logicalName === 'get_pending_reviews') {
         result = handleGetPendingReviews(args || {});
-      } else if (name === 'list_projects') {
+      } else if (logicalName === 'list_projects') {
         result = handleListProjects(args || {});
-      } else if (name === 'list_skills') {
+      } else if (logicalName === 'list_skills') {
         result = handleListSkills(args || {});
-      } else if (name === 'read_skill') {
+      } else if (logicalName === 'read_skill') {
         result = handleReadSkill(args || {});
-      } else if (name === 'manage_agent_profile') {
+      } else if (logicalName === 'manage_agent_profile') {
         result = handleManageAgentProfile(args || {});
-      } else if (name === 'manage_session_memory') {
+      } else if (logicalName === 'manage_session_memory') {
         result = handleManageSessionMemory(args || {});
-      } else if (name === 'reindex_vault') {
+      } else if (logicalName === 'reindex_vault') {
         result = await handleReindexVault(args || {});
-      } else if (name === 'validate_vault') {
+      } else if (logicalName === 'validate_vault') {
         result = await handleValidateVault(args || {});
-      } else if (name === 'get_mcp_metrics') {
+      } else if (logicalName === 'get_mcp_metrics') {
         result = handleGetMcpMetrics();
       } else {
-        sendError(message.id, -32601, `Method not found: tool ${name}`);
+        errorWriter(message.id, -32601, `Method not found: tool ${name}`);
         return;
       }
     } catch (err) {
       recordError();
-      sendError(message.id, -32603, `Erro interno: ${err.message}`);
-      return;
+      result = { success: false, error: `Internal error: ${err.message}` };
     }
 
     const finalResult = formatToolResult(name, result);
-    sendResponse(message.id, finalResult);
+    const response = logicalName === 'continue_response' && result.success
+      ? buildBoundedResponse(message.id, name, '', false, args?.maxOutputChars, {
+        source: result.text, offset: result.offset, total: result.total, displayTool: result.tool
+      })
+      : buildBoundedResponse(message.id, name, finalResult.content[0].text, finalResult.isError, args?.maxOutputChars);
+    responseWriter(message.id, response);
     return;
   }
 
-  sendError(message.id || null, -32601, `Method not found: ${message.method}`);
+  errorWriter(message.id || null, -32601, `Method not found: ${message.method}`);
 }
 
 function sendResponse(id, result) {
@@ -246,21 +386,27 @@ function sendError(id, code, message) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }) + '\n');
 }
 
-let buffer = '';
-process.stdin.on('data', (chunk) => {
-  buffer += chunk.toString();
-  let lineEnd;
-  while ((lineEnd = buffer.indexOf('\n')) !== -1) {
-    const line = buffer.slice(0, lineEnd).trim();
-    buffer = buffer.slice(lineEnd + 1);
-    if (line) {
-      try {
-        handleMessage(JSON.parse(line));
-      } catch (err) {
-        sendError(null, -32700, "Parse error: " + err.message);
+function start() {
+  let buffer = '';
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk.toString();
+    let lineEnd;
+    while ((lineEnd = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, lineEnd).trim();
+      buffer = buffer.slice(lineEnd + 1);
+      if (line) {
+        try {
+          handleMessage(JSON.parse(line));
+        } catch (err) {
+          sendError(null, -32700, "Parse error: " + err.message);
+        }
       }
     }
-  }
-});
+  });
+  process.stdin.resume();
+  console.error(`Obsidian RAG MCP Server v${PKG_VERSION} iniciado. Ready.`);
+}
 
-console.error(`Obsidian RAG MCP Server v${PKG_VERSION} iniciado. Ready.`);
+if (require.main === module) start();
+
+module.exports = { start, handleMessage, formatToolResult, tools };

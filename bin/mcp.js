@@ -1,2 +1,2 @@
 #!/usr/bin/env node
-require('../mcp-server.js');
+require('../mcp-server.js').start();

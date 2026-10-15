@@ -3,6 +3,32 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const MCP_PROFILE = process.env.OBSIDIAN_MCP_PROFILE || 'core';
+const MCP_GUIDE_START = '<!-- OBSIDIAN RAG MCP 2.0 START -->';
+const MCP_GUIDE_END = '<!-- OBSIDIAN RAG MCP 2.0 END -->';
+
+function getMcpEnv(vaultRoot) {
+  return {
+    OBSIDIAN_VAULT_PATH: vaultRoot,
+    OBSIDIAN_MCP_PROFILE: MCP_PROFILE,
+    ...(process.env.OBSIDIAN_MCP_TELEMETRY === '1' ? { OBSIDIAN_MCP_TELEMETRY: '1' } : {})
+  };
+}
+
+function updateAgentInstructions(vaultRoot, relativePath, fallbackToAgents = true) {
+  const filePath = path.join(vaultRoot, relativePath);
+  const packageAgents = path.resolve(__dirname, '..', 'templates', 'AGENTS.md');
+  const guidePath = path.resolve(__dirname, '..', 'docs', 'agent-usage-v2.md');
+  let content = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+  if (!content && fallbackToAgents && fs.existsSync(packageAgents)) content = fs.readFileSync(packageAgents, 'utf8');
+  const guide = fs.existsSync(guidePath) ? fs.readFileSync(guidePath, 'utf8').trim() : '';
+  if (!guide) return;
+  const block = `${MCP_GUIDE_START}\n${guide}\n${MCP_GUIDE_END}`;
+  const managedBlock = new RegExp(`${MCP_GUIDE_START}[\\s\\S]*?${MCP_GUIDE_END}`, 'm');
+  content = managedBlock.test(content) ? content.replace(managedBlock, block) : `${content.trim()}\n\n${block}\n`;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf8');
+}
 
 // Obter raiz do vault
 const targetDir = process.argv[2] ? path.resolve(process.argv[2]) : process.cwd();
@@ -71,9 +97,7 @@ function setupClaudeDesktop(vaultRoot, command, args) {
     config.mcpServers['obsidian-rag'] = {
       command: command,
       args: args,
-      env: {
-        OBSIDIAN_VAULT_PATH: vaultRoot
-      }
+      env: getMcpEnv(vaultRoot)
     };
 
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
@@ -89,26 +113,11 @@ function setupClaudeDesktop(vaultRoot, command, args) {
 
 // --- CONFIGURAÇÃO CURSOR (.cursorrules e instruções) ---
 function setupCursorRules(vaultRoot) {
-  const agentsMdPath = path.join(vaultRoot, 'AGENTS.md');
-  const cursorRulesPath = path.join(vaultRoot, '.cursorrules');
-
   try {
-    let content = '';
-    if (fs.existsSync(agentsMdPath)) {
-      content = fs.readFileSync(agentsMdPath, 'utf8');
-    } else {
-      const localAgentsMd = path.resolve(__dirname, '..', 'AGENTS.md');
-      if (fs.existsSync(localAgentsMd)) {
-        content = fs.readFileSync(localAgentsMd, 'utf8');
-      }
-    }
-
-    if (content) {
-      fs.writeFileSync(cursorRulesPath, content, 'utf8');
-      console.log(`✅ Regras de IA (.cursorrules) configuradas na raiz do vault!`);
-    } else {
-      console.warn(`⚠️ Não foi possível encontrar o arquivo AGENTS.md para gerar o .cursorrules.`);
-    }
+    updateAgentInstructions(vaultRoot, 'AGENTS.md');
+    updateAgentInstructions(vaultRoot, '.cursorrules');
+    updateAgentInstructions(vaultRoot, 'CLAUDE.md', false);
+    console.log(`✅ Regras MCP 2.0 atualizadas em AGENTS.md, .cursorrules e CLAUDE.md!`);
   } catch (err) {
     console.warn(`❌ Falha ao gerar .cursorrules: ${err.message}`);
   }
@@ -124,7 +133,7 @@ function setupGuidelinesStructure(vaultRoot) {
     if (!fs.existsSync(langDir)) fs.mkdirSync(langDir, { recursive: true });
     if (!fs.existsSync(projDir)) fs.mkdirSync(projDir, { recursive: true });
 
-    const localGuidelines = path.resolve(__dirname, '..', '.agents', 'guidelines');
+    const localGuidelines = path.resolve(__dirname, '..', 'templates', 'guidelines');
     if (fs.existsSync(localGuidelines)) {
       // Copia arquivos padrão se não existirem
       const codeStyleSrc = path.join(localGuidelines, 'code-style.md');
@@ -147,29 +156,9 @@ function setupGuidelinesStructure(vaultRoot) {
 
 // --- CONFIGURAÇÃO CODEX / COPILOT INSTRUCTIONS ---
 function setupCopilotInstructions(vaultRoot) {
-  const githubDir = path.join(vaultRoot, '.github');
-  const copilotInstructionsPath = path.join(githubDir, 'copilot-instructions.md');
-  const agentsMdPath = path.join(vaultRoot, 'AGENTS.md');
-
   try {
-    if (!fs.existsSync(githubDir)) {
-      fs.mkdirSync(githubDir, { recursive: true });
-    }
-
-    let content = '';
-    if (fs.existsSync(agentsMdPath)) {
-      content = fs.readFileSync(agentsMdPath, 'utf8');
-    } else {
-      const localAgentsMd = path.resolve(__dirname, '..', 'AGENTS.md');
-      if (fs.existsSync(localAgentsMd)) {
-        content = fs.readFileSync(localAgentsMd, 'utf8');
-      }
-    }
-
-    if (content) {
-      fs.writeFileSync(copilotInstructionsPath, content, 'utf8');
-      console.log(`✅ Regras de IA (.github/copilot-instructions.md) configuradas para GitHub Copilot/Codex!`);
-    }
+    updateAgentInstructions(vaultRoot, '.github/copilot-instructions.md');
+    console.log(`✅ Regras MCP 2.0 atualizadas para GitHub Copilot/Codex!`);
   } catch (err) {
     console.warn(`❌ Falha ao gerar regras do Copilot: ${err.message}`);
   }
@@ -192,9 +181,7 @@ function setupVsCodeMcp(vaultRoot, command, args) {
         name: 'obsidian-rag',
         command: command,
         args: args,
-        env: {
-          OBSIDIAN_VAULT_PATH: vaultRoot
-        }
+        env: getMcpEnv(vaultRoot)
       });
 
       fs.copyFileSync(continueConfigPath, continueConfigPath + '.bak');
@@ -238,9 +225,7 @@ function setupVsCodeMcp(vaultRoot, command, args) {
         config.mcpServers['obsidian-rag'] = {
           command: command,
           args: args,
-          env: {
-            OBSIDIAN_VAULT_PATH: vaultRoot
-          }
+          env: getMcpEnv(vaultRoot)
         };
 
         fs.copyFileSync(configPath, configPath + '.bak');
@@ -268,9 +253,7 @@ function setupClaudeCodeMcp(vaultRoot, command, args) {
       config.mcpServers['obsidian-rag'] = {
         command: command,
         args: args,
-        env: {
-          OBSIDIAN_VAULT_PATH: vaultRoot
-        },
+        env: getMcpEnv(vaultRoot),
         type: 'stdio'
       };
 
@@ -283,44 +266,21 @@ function setupClaudeCodeMcp(vaultRoot, command, args) {
   }
 }
 
-// --- CONFIGURAÇÃO ANTIGRAVITY (2.0 / IDE) ---
-function setupAntigravityMcp() {
-  const home = os.homedir();
-  const antigravityMcpDir = path.join(home, '.gemini', 'antigravity', 'mcp', 'obsidian-rag');
-
+// --- CONFIGURAÇÃO ANTIGRAVITY (MCP padrão do projeto) ---
+function setupAntigravityMcp(vaultRoot, command, args) {
+  const configPath = path.join(vaultRoot, '.agents', 'mcp_config.json');
   try {
-    if (!fs.existsSync(antigravityMcpDir)) {
-      fs.mkdirSync(antigravityMcpDir, { recursive: true });
-    }
-
-    // Importar schemas
-    let tools = [];
-    try {
-      const schemas = require('../lib/schemas');
-      tools = schemas.tools;
-    } catch (e) {
-      console.warn("⚠️ Não foi possível importar lib/schemas.js diretamente. Tentando carregar de forma alternativa.");
-      const schemasPath = path.resolve(__dirname, '..', 'lib', 'schemas.js');
-      if (fs.existsSync(schemasPath)) {
-        tools = require(schemasPath).tools;
-      }
-    }
-
-    if (tools && tools.length > 0) {
-      for (const tool of tools) {
-        const toolFilePath = path.join(antigravityMcpDir, `${tool.name}.json`);
-        fs.writeFileSync(toolFilePath, JSON.stringify(tool, null, 2), 'utf8');
-      }
-
-      const instructionsPath = path.join(antigravityMcpDir, 'instructions.md');
-      const instructionsContent = 'Use este servidor para buscar guias técnicos e documentação oficial (Node.js, React, Next.js, AdonisJS) armazenados na base de conhecimento local. Use write_note para registrar novas lições aprendidas e documentações importantes.\n';
-      fs.writeFileSync(instructionsPath, instructionsContent, 'utf8');
-
-      console.log(`✅ MCP configurado no Antigravity IDE / Antigravity 2.0!`);
-      console.log(`   Destino: ${antigravityMcpDir}`);
-    } else {
-      console.warn("⚠️ Nenhum schema de ferramenta encontrado. Ignorando configuração do Antigravity.");
-    }
+    const configDir = path.dirname(configPath);
+    fs.mkdirSync(configDir, { recursive: true });
+    const config = fs.existsSync(configPath)
+      ? JSON.parse(fs.readFileSync(configPath, 'utf8'))
+      : { mcpServers: {} };
+    if (!config.mcpServers || typeof config.mcpServers !== 'object') config.mcpServers = {};
+    if (fs.existsSync(configPath)) fs.copyFileSync(configPath, `${configPath}.bak`);
+    config.mcpServers['obsidian-rag'] = { command, args, env: getMcpEnv(vaultRoot) };
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+    console.log(`✅ MCP do Antigravity configurado para este projeto!`);
+    console.log(`   Configuração: ${configPath}`);
   } catch (err) {
     console.warn(`❌ Falha ao configurar Antigravity: ${err.message}`);
   }
@@ -343,11 +303,13 @@ console.log(`\nConfigurando VS Code / OpenCode (Continue / Cline / Roo Code)...`
 setupVsCodeMcp(targetDir, mcpCommand, mcpArgs);
 
 console.log(`\nConfigurando Antigravity 2.0 / Antigravity IDE...`);
-setupAntigravityMcp();
+setupAntigravityMcp(targetDir, mcpCommand, mcpArgs);
 
 console.log(`\nConfigurando Claude Code...`);
 setupClaudeCodeMcp(targetDir, mcpCommand, mcpArgs);
 
 console.log(`\n======================================================`);
 console.log(`Configuração Concluída com Sucesso!`);
+console.log(`☁️ Para sincronizar este vault com o Google Drive (Rclone):`);
+console.log(`   Rode: npx obsidian-rag-drive status`);
 console.log(`======================================================`);

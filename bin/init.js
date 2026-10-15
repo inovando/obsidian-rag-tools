@@ -33,18 +33,30 @@ if (fs.existsSync(pkgObsidianDir)) {
 
 // Copiar templates do pacote instalado
 const pkgTemplatesDir = path.resolve(__dirname, '..', 'templates');
+function copyMissingTree(source, destination) {
+  if (fs.existsSync(destination)) return;
+  if (fs.statSync(source).isDirectory()) {
+    fs.mkdirSync(destination, { recursive: true });
+    for (const child of fs.readdirSync(source)) {
+      copyMissingTree(path.join(source, child), path.join(destination, child));
+    }
+    return;
+  }
+  fs.copyFileSync(source, destination);
+}
+
 if (fs.existsSync(pkgTemplatesDir)) {
   const files = fs.readdirSync(pkgTemplatesDir);
   for (const file of files) {
     const src = path.join(pkgTemplatesDir, file);
     const dest = path.join(targetDir, 'templates', file);
-    fs.copyFileSync(src, dest);
-    console.log(`  ✓ Copiado template: templates/${file}`);
+    copyMissingTree(src, dest);
+    console.log(`  ✓ Template disponível: templates/${file}`);
   }
 }
 
-// Copiar documentação básica (README.md, AGENTS.md) se não existirem
-const docsToCopy = ['README.md', 'AGENTS.md', 'PROJECT.md'];
+// Copiar o README do pacote; instruções do agente vêm de um template neutro.
+const docsToCopy = ['README.md'];
 for (const doc of docsToCopy) {
   const src = path.resolve(__dirname, '..', doc);
   const dest = path.join(targetDir, doc);
@@ -54,6 +66,13 @@ for (const doc of docsToCopy) {
       console.log(`  ✓ Copiado documento: ${doc}`);
     }
   }
+}
+
+const agentInstructionsTemplate = path.join(pkgTemplatesDir, 'AGENTS.md');
+const agentInstructionsPath = path.join(targetDir, 'AGENTS.md');
+if (fs.existsSync(agentInstructionsTemplate) && !fs.existsSync(agentInstructionsPath)) {
+  fs.copyFileSync(agentInstructionsTemplate, agentInstructionsPath);
+  console.log('  ✓ Copiado modelo neutro: AGENTS.md');
 }
 
 // Criar um arquivo index padrão em references/_shared/_index.md

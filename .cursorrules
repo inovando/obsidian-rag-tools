@@ -81,6 +81,9 @@ Você pode rodar o setup automático para injetar estas regras de IA (como `.cur
 Isso configurará automaticamente Claude Desktop, Cursor, OpenCode/VSCode, Copilot/Codex e Antigravity.
 
 ## MCP Tools Disponíveis
-- `obsidian_mcp`: read_note, write_note, query_knowledge_base, move_note, delete_note, validate_vault, reindex_vault, get_pending_reviews, get_mcp_metrics
+- Ferramentas MCP 2.0 usam prefixo `obsidian_`.
+- Perfil inicial: `obsidian_session_control`, `obsidian_manage_session_memory`, `obsidian_get_project_status`, `obsidian_query_knowledge_base`, `obsidian_read_note`, `obsidian_continue_response`, `obsidian_list_projects`, `obsidian_manage_guidelines`, `obsidian_read_skill`, `obsidian_manage_agent_profile`.
+- Perfil completo: defina `OBSIDIAN_MCP_PROFILE=full` e reinicie o servidor para habilitar escrita, remoção, validação, reindexação e demais ferramentas.
+- Fluxo de uso detalhado: `docs/agent-usage-v2.md`.
 - `context7`: query official documentation
 - `skill`: load specialized skill instructions
