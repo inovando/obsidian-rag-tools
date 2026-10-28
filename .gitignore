@@ -30,8 +30,14 @@ yarn-error.log*
 # NPM pack output
 *.tgz
 
-# Ignore personal knowledge base references and agent files (keep repo code-only)
-references/
+# References: track EAI Framework specs and AdonisJS 7 patterns
+references/*
+!references/proj-kanban/
+!references/_shared/
+references/_shared/*
+!references/_shared/adonisjs7/
+!references/diretrizes/
+!references/guidelines/
 .agents/
 TagsRoutes/
 
